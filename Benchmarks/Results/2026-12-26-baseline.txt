@@ -1,0 +1,17 @@
+2026-12-26 · Apple M4, macOS 27.2.1, Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)
+Columns: median, fastest, speed against the first row.
+200000 nodes of 32 bytes (median, fastest, against the first row)
+  UnsafeMutablePointer.allocate               2.814 ms    2.709 ms    1.0x
+  GenericAllocator                            2.77 ms     2.755 ms    1.01x
+  BumpAllocator, new arena per run            0.403 ms    0.34 ms     6.97x
+  one [Node], append                          0.41 ms     0.403 ms    6.85x
+
+Lexing 166 KB (median, fastest, against the first row)
+  Lexer                                       16.074 ms   15.412 ms   1.0x
+  Lexer, setup only                           4.969 ms    4.813 ms    3.23x
+  bytes, spans and a String per token         0.44 ms     0.431 ms    36.45x
+  bytes, [SpanToken]                          0.139 ms    0.129 ms    115.01x
+  bytes, [SpanToken] with reserveCapacity     0.131 ms    0.123 ms    122.62x
+  bytes, spans in GenericAllocator            0.117 ms    0.11 ms     137.28x
+  bytes, spans in BumpAllocator               0.111 ms    0.109 ms    144.59x
+  tokens: Lexer 33001, bytes 34001

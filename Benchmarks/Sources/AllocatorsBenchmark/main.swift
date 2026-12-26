@@ -1,0 +1,2 @@
+measureSmallAllocations()
+measureLexers()
