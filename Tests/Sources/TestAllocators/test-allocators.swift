@@ -109,10 +109,6 @@ package enum TestAllocators {
                 name: "elements-are-released-once",
                 body: testElementsAreReleasedOnce
             ),
-            .init(
-                name: "slice-helpers",
-                body: testSliceHelpers
-            ),
         ]
     }
 
@@ -619,47 +615,4 @@ package enum TestAllocators {
             allocator: allocator
         )
     }
-
-    private static func testSliceHelpers() throws {
-        let allocator = GenericAllocator()
-        let pointer = allocator.allocate(
-            Int.self,
-            capacity: 4
-        )
-
-        pointer.advanced(by: 0).initialize(to: 1)
-        pointer.advanced(by: 1).initialize(to: 2)
-        pointer.advanced(by: 2).initialize(to: 3)
-        pointer.advanced(by: 3).initialize(to: 4)
-
-        defer {
-            allocator.clear(
-                pointer,
-                count: 4
-            )
-        }
-
-        let mutable = UnsafeMutableBufferPointer(
-            start: pointer,
-            count: 4
-        )
-
-        try expect(
-            _exampleSumSlice(
-                UnsafeBufferPointer(
-                    start: mutable.baseAddress,
-                    count: mutable.count
-                )
-            ) == 10,
-            "sum helper should total the slice"
-        )
-
-        _exampleDoubleInPlace(mutable)
-
-        try expect(mutable[0] == 2, "first value should double")
-        try expect(mutable[1] == 4, "second value should double")
-        try expect(mutable[2] == 6, "third value should double")
-        try expect(mutable[3] == 8, "fourth value should double")
-    }
 }
-

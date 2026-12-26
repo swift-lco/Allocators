@@ -1,5 +1,3 @@
-import Foundation
-
 /// An explicitly unsafe, non-owning handle to manually managed storage.
 ///
 /// `BufferHandle` is deliberately escapable and carries no allocator lifetime

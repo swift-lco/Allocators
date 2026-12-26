@@ -1,5 +1,3 @@
-import Foundation
-
 public protocol AllocationTracking: Sendable {
     func hasLeaks() -> Bool
     func leakReport() -> String?

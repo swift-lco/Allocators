@@ -1,5 +1,3 @@
-import Foundation
-
 public struct MemoryInspector: Sendable {
     private let tracker: any AllocationTracking
 
