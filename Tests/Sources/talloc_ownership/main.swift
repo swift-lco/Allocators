@@ -29,9 +29,13 @@ private let modulesDirectory: URL = {
         fatalError("unable to determine talloc_ownership executable location")
     }
 
-    return executable
-        .deletingLastPathComponent()
-        .appendingPathComponent("Modules", isDirectory: true)
+    // beside the products, or in Modules/ with SwiftPM's older build system
+    let products = executable.deletingLastPathComponent()
+    let modules = products.appendingPathComponent("Modules", isDirectory: true)
+
+    return FileManager.default.fileExists(atPath: modules.path)
+        ? modules
+        : products
 }()
 
 private func useBumpAllocator(
@@ -57,7 +61,7 @@ private func requireConcurrent<A: ConcurrentAllocator>(
 
 private func testBumpBorrowThenConsume() throws {
     let owner = BumpAllocator(
-        totalBytes: 128,
+        initialBytes: 128,
         alignment: 64
     )
 
@@ -120,7 +124,10 @@ private func runCompiler(
     )
     process.arguments = [
         "swiftc",
-        "-typecheck",
+        // Lifetimes and exclusivity are checked on SIL; -typecheck stops before that.
+        "-emit-sil",
+        "-o",
+        "/dev/null",
         "-swift-version",
         "6",
         "-enable-experimental-feature",
@@ -158,6 +165,12 @@ private func expectFixture(
         fixture: fixture
     )
     let didCompile = result.status == 0
+
+    guard !result.output.contains("no such module") else {
+        throw TestFailure(
+            message: "fixture '\(fixture)' could not import Allocators\n\(result.output)"
+        )
+    }
 
     guard didCompile == compiles else {
         let expectation = compiles
@@ -293,6 +306,60 @@ private func runOwnershipTests(
             body: {
                 try expectFixture(
                     "unsafe-buffer-handle-escapes-positive.swift",
+                    compiles: true
+                )
+            }
+        ),
+        .init(
+            name: "owner-cannot-consume-while-borrowed",
+            body: {
+                try expectFixture(
+                    "owner-cannot-consume-while-borrowed.swift",
+                    compiles: false
+                )
+            }
+        ),
+        .init(
+            name: "reset-while-handle-in-use",
+            body: {
+                try expectFixture(
+                    "reset-while-handle-in-use.swift",
+                    compiles: false
+                )
+            }
+        ),
+        .init(
+            name: "reset-between-handles-positive",
+            body: {
+                try expectFixture(
+                    "reset-between-handles-positive.swift",
+                    compiles: true
+                )
+            }
+        ),
+        .init(
+            name: "allocator-without-deallocate",
+            body: {
+                try expectFixture(
+                    "allocator-without-deallocate.swift",
+                    compiles: false
+                )
+            }
+        ),
+        .init(
+            name: "allocator-in-closure-positive",
+            body: {
+                try expectFixture(
+                    "allocator-in-closure-positive.swift",
+                    compiles: true
+                )
+            }
+        ),
+        .init(
+            name: "buffer-returned-through-allocator-positive",
+            body: {
+                try expectFixture(
+                    "buffer-returned-through-allocator-positive.swift",
                     compiles: true
                 )
             }

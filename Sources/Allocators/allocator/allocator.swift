@@ -2,6 +2,10 @@
 ///
 /// Allocators may be ordinary escapable values or lifetime-bound nonescapable
 /// views. Resource ownership belongs to the type that vends the capability.
+///
+/// `allocate` and `deallocate` have no default: storage has to go back to the
+/// allocator it came from, so every allocator states both. A capacity of zero is
+/// valid and gives a pointer that must not be read, but may be deallocated.
 public protocol Allocator: ~Escapable {
     func allocate<T>(
         _ type: T.Type,
@@ -27,27 +31,13 @@ public protocol Allocator: ~Escapable {
 /// domains.
 public protocol ConcurrentAllocator: Allocator, Sendable {}
 
-public extension Allocator {
-    func allocate<T>(
-        _ type: T.Type,
-        capacity: Int
-    ) -> UnsafeMutablePointer<T> {
-        precondition(capacity >= 0, "capacity must be non-negative")
-        return UnsafeMutablePointer<T>.allocate(capacity: capacity)
-    }
-
+public extension Allocator where Self: ~Escapable {
     func deconstruct<T>(
         _ pointer: UnsafeMutablePointer<T>,
         count: Int
     ) {
         precondition(count >= 0, "count must be non-negative")
         pointer.deinitialize(count: count)
-    }
-
-    func deallocate<T>(
-        _ pointer: UnsafeMutablePointer<T>
-    ) {
-        pointer.deallocate()
     }
 
     func clear<T>(

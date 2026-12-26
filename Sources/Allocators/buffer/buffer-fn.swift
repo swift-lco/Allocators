@@ -4,16 +4,16 @@
 /// a lifetime dependency from `allocator` and cannot escape that allocation
 /// domain. It stores the allocator capability used to create its storage and
 /// clears the allocation when the buffer leaves scope.
-@_lifetime(borrow allocator)
+@_lifetime(copy allocator)
 @inlinable
 public func makeBuffer<Element, A: Allocator & ~Escapable>(
     count: Int,
-    allocator: borrowing A,
+    allocator: A,
     initial: (Int) -> Element
 ) -> BorrowedBuffer<Element, A> {
     precondition(
-        count > 0,
-        "buffer count must be greater than zero"
+        count >= 0,
+        "buffer count must be non-negative"
     )
 
     let pointer = allocator.allocate(
@@ -47,8 +47,8 @@ public func makeOwnedBuffer<Element, A: Allocator>(
     initial: (Int) -> Element
 ) -> OwnedBuffer<Element, A> {
     precondition(
-        count > 0,
-        "buffer count must be greater than zero"
+        count >= 0,
+        "buffer count must be non-negative"
     )
 
     let pointer = allocator.allocate(
@@ -77,12 +77,12 @@ public func makeOwnedBuffer<Element, A: Allocator>(
 @inlinable
 public func makeUnsafeBufferHandle<Element, A: Allocator & ~Escapable>(
     count: Int,
-    allocator: borrowing A,
+    allocator: A,
     initial: (Int) -> Element
 ) -> BufferHandle<Element> {
     precondition(
-        count > 0,
-        "buffer count must be greater than zero"
+        count >= 0,
+        "buffer count must be non-negative"
     )
 
     let pointer = allocator.allocate(
@@ -110,7 +110,7 @@ public func makeUnsafeBufferHandle<Element, A: Allocator & ~Escapable>(
 @inlinable
 public func destroyUnsafeBufferHandle<Element, A: Allocator & ~Escapable>(
     _ buffer: BufferHandle<Element>,
-    allocator: borrowing A
+    allocator: A
 ) {
     allocator.clear(
         buffer.ptr,

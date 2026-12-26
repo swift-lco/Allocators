@@ -46,7 +46,7 @@ public struct OwnedBuffer<Element, A: Allocator>: ~Copyable {
             )
             return pointer[index]
         }
-        nonmutating set {
+        set {
             precondition(
                 index >= 0 && index < count,
                 "buffer index out of bounds"
@@ -55,7 +55,39 @@ public struct OwnedBuffer<Element, A: Allocator>: ~Copyable {
         }
     }
 
+    /// The elements, readable for as long as the buffer is borrowed.
+    @inlinable
+    public var span: Span<Element> {
+        @_lifetime(borrow self)
+        borrowing get {
+            _overrideLifetime(
+                Span(
+                    _unsafeStart: pointer,
+                    count: count
+                ),
+                borrowing: self
+            )
+        }
+    }
+
+    /// The elements, writable; nothing else can use the buffer meanwhile.
+    @inlinable
+    public var mutableSpan: MutableSpan<Element> {
+        @_lifetime(&self)
+        mutating get {
+            _overrideLifetime(
+                MutableSpan(
+                    _unsafeStart: pointer,
+                    count: count
+                ),
+                mutating: &self
+            )
+        }
+    }
+
     /// Temporarily exposes the underlying storage as an unsafe handle.
+    ///
+    /// Prefer `span` and `mutableSpan`, which keep the lifetime.
     ///
     /// Any handle that escapes the closure is manually lifetime-managed from
     /// that point onward.

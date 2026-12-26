@@ -18,7 +18,7 @@ private func useAllocator(
 
 private func probe() {
     let owner = BumpAllocator(
-        totalBytes: 128,
+        initialBytes: 128,
         alignment: 64
     )
 

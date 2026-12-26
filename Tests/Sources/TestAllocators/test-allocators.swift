@@ -60,6 +60,22 @@ package enum TestAllocators {
                 name: "bump-owner-copyable-handle",
                 body: testBumpOwnerCopyableHandle
             ),
+            .init(
+                name: "bump-grows-and-keeps-pointers",
+                body: testBumpGrowsAndKeepsPointers
+            ),
+            .init(
+                name: "bump-aligns-every-allocation",
+                body: testBumpAlignsEveryAllocation
+            ),
+            .init(
+                name: "bump-reset-reuses-largest-chunk",
+                body: testBumpResetReusesLargestChunk
+            ),
+            .init(
+                name: "zero-capacity",
+                body: testZeroCapacity
+            ),
         ]
     }
 
@@ -80,6 +96,18 @@ package enum TestAllocators {
             .init(
                 name: "unsafe-buffer-handle-helpers",
                 body: testUnsafeBufferHandleHelpers
+            ),
+            .init(
+                name: "empty-buffers",
+                body: testEmptyBuffers
+            ),
+            .init(
+                name: "spans-read-and-write",
+                body: testSpansReadAndWrite
+            ),
+            .init(
+                name: "elements-are-released-once",
+                body: testElementsAreReleasedOnce
             ),
             .init(
                 name: "slice-helpers",
@@ -268,7 +296,7 @@ package enum TestAllocators {
 
     private static func testBumpOwnerCopyableHandle() throws {
         let owner = BumpAllocator(
-            totalBytes: 512,
+            initialBytes: 512,
             alignment: 64
         )
         let allocator = owner.allocator
@@ -315,6 +343,148 @@ package enum TestAllocators {
             second,
             count: 2
         )
+    }
+
+    private static func testBumpGrowsAndKeepsPointers() throws {
+        let owner = BumpAllocator(initialBytes: 64)
+        let allocator = owner.allocator
+        var pointers: [UnsafeMutablePointer<Int>] = []
+
+        for index in 0..<1_000 {
+            let pointer = allocator.allocate(Int.self, capacity: 3)
+            pointer.initialize(repeating: index, count: 3)
+            pointers.append(pointer)
+        }
+
+        // larger than twice the current chunk
+        let large = allocator.allocate(Int.self, capacity: 100_000)
+        large.initialize(repeating: -1, count: 100_000)
+
+        try expect(
+            pointers.enumerated().allSatisfy { $1[0] == $0 && $1[2] == $0 },
+            "earlier allocations should survive growth"
+        )
+        try expect(
+            owner.usedBytes == 1_000 * 24 + 800_000,
+            "used bytes should cover every chunk, was \(owner.usedBytes)"
+        )
+        try expect(
+            owner.reservedBytes >= owner.usedBytes,
+            "reserved bytes should cover the used bytes"
+        )
+    }
+
+    private static func testBumpAlignsEveryAllocation() throws {
+        let owner = BumpAllocator(initialBytes: 32, alignment: 1)
+        let allocator = owner.allocator
+
+        for _ in 0..<50 {
+            _ = allocator.allocate(UInt8.self, capacity: 1)
+            let wide = allocator.allocate(SIMD8<Double>.self, capacity: 1)
+            try expect(
+                Int(bitPattern: wide) % MemoryLayout<SIMD8<Double>>.alignment == 0,
+                "alignment above the arena's own should be honoured"
+            )
+        }
+    }
+
+    private static func testBumpResetReusesLargestChunk() throws {
+        var owner = BumpAllocator(initialBytes: 64)
+
+        func fill(_ allocator: BumpAllocator.Handle) {
+            for _ in 0..<100 {
+                allocator.allocate(Int.self, capacity: 8).initialize(repeating: 1, count: 8)
+            }
+        }
+
+        fill(owner.allocator)
+        owner.reset()
+        try expect(owner.usedBytes == 0, "reset should make all bytes available")
+
+        fill(owner.allocator)
+        owner.reset()
+        let settled = owner.reservedBytes
+
+        for _ in 0..<10 {
+            fill(owner.allocator)
+            owner.reset()
+        }
+
+        try expect(
+            owner.reservedBytes == settled,
+            "repeated equal work should stop growing the arena"
+        )
+    }
+
+    private static func testZeroCapacity() throws {
+        let owner = BumpAllocator(initialBytes: 8)
+        let bump = owner.allocator
+        _ = bump.allocate(UInt8.self, capacity: 8)
+        let used = owner.usedBytes
+        bump.clear(bump.allocate(Int.self, capacity: 0), count: 0)
+        try expect(owner.usedBytes == used, "zero capacity should use no bytes")
+
+        let generic = GenericAllocator()
+        generic.clear(generic.allocate(Int.self, capacity: 0), count: 0)
+    }
+
+    private static func testEmptyBuffers() throws {
+        let arena = BumpAllocator(initialBytes: 64)
+        let borrowed = makeBuffer(count: 0, allocator: arena.allocator) { $0 }
+        try expect(borrowed.isEmpty && borrowed.span.isEmpty, "borrowed buffer should be empty")
+
+        let owned = makeOwnedBuffer(count: 0, allocator: GenericAllocator()) { $0 }
+        try expect(owned.isEmpty && owned.span.isEmpty, "owned buffer should be empty")
+
+        let handle = makeUnsafeBufferHandle(count: 0, allocator: GenericAllocator()) { $0 }
+        try expect(handle.slice.isEmpty, "unsafe handle should be empty")
+        destroyUnsafeBufferHandle(handle, allocator: GenericAllocator())
+    }
+
+    private static func testSpansReadAndWrite() throws {
+        let arena = BumpAllocator(initialBytes: 64)
+        var borrowed = makeBuffer(count: 4, allocator: arena.allocator) { $0 }
+        var owned = makeOwnedBuffer(count: 4, allocator: GenericAllocator()) { $0 }
+
+        func double(_ values: inout MutableSpan<Int>) {
+            for index in values.indices {
+                values[index] *= 2
+            }
+        }
+
+        var borrowedSpan = borrowed.mutableSpan
+        double(&borrowedSpan)
+        var ownedSpan = owned.mutableSpan
+        double(&ownedSpan)
+
+        borrowed[0] = 7
+        owned[0] = 7
+
+        try expect(
+            borrowed.span[0] == 7 && borrowed.span[3] == 6 && borrowed.span.count == 4,
+            "borrowed buffer should show writes through its span"
+        )
+        try expect(
+            owned.span[0] == 7 && owned.span[3] == 6 && owned.span.count == 4,
+            "owned buffer should show writes through its span"
+        )
+    }
+
+    private static func testElementsAreReleasedOnce() throws {
+        final class Element {}
+        weak var last: Element?
+
+        do {
+            let arena = BumpAllocator(initialBytes: 16)
+            let buffer = makeBuffer(count: 100, allocator: arena.allocator) { _ in
+                let element = Element()
+                last = element
+                return element
+            }
+            try expect(buffer.count == 100 && last != nil, "buffer should hold its elements")
+        }
+
+        try expect(last == nil, "buffer in an arena should release its elements")
     }
 
     private static func testBufferHandleViews() throws {

@@ -6,43 +6,83 @@
 ///
 /// This keeps ordinary allocation calls cheap while allowing Swift's lifetime
 /// checker to prevent the allocator capability from outliving the arena.
+///
+/// A full arena adds a chunk at least twice the size of the last one. Chunks
+/// never move, so earlier pointers stay valid.
 public struct BumpAllocator: ~Copyable {
-    fileprivate struct State {
+    fileprivate struct Chunk {
         let base: UnsafeMutableRawPointer
-        let totalBytes: Int
-        let baseAlignment: Int
-        var offset: Int
+        let byteCount: Int
+
+        init(
+            byteCount: Int,
+            alignment: Int
+        ) {
+            self.base = UnsafeMutableRawPointer.allocate(
+                byteCount: byteCount,
+                alignment: alignment
+            )
+            self.byteCount = byteCount
+        }
+    }
+
+    fileprivate struct State {
+        /// The next free byte of `current`, and the end of it.
+        var cursor: UnsafeMutableRawPointer
+        var end: UnsafeMutableRawPointer
+        let alignment: Int
+        /// Chunks before `current`, kept because their allocations are in use.
+        var full: [Chunk]
+        var current: Chunk
+        /// Bytes handed out in `full`.
+        var usedInFull: Int
+
+        init(
+            first: Chunk,
+            alignment: Int
+        ) {
+            self.cursor = first.base
+            self.end = first.base + first.byteCount
+            self.alignment = alignment
+            self.full = []
+            self.current = first
+            self.usedInFull = 0
+        }
+
+        var usedInCurrent: Int {
+            cursor - current.base
+        }
     }
 
     private let state: UnsafeMutablePointer<State>
 
+    /// - Parameters:
+    ///   - initialBytes: size of the first chunk; the arena grows past it.
+    ///   - alignment: minimum alignment of every chunk.
     public init(
-        totalBytes: Int,
+        initialBytes: Int,
         alignment: Int = 64
     ) {
         precondition(
-            totalBytes > 0,
-            "totalBytes must be greater than zero"
+            initialBytes > 0,
+            "initialBytes must be greater than zero"
         )
         precondition(
             alignment > 0 && alignment & (alignment - 1) == 0,
             "alignment must be a power of two"
         )
 
-        let base = UnsafeMutableRawPointer.allocate(
-            byteCount: totalBytes,
-            alignment: alignment
-        )
         let state = UnsafeMutablePointer<State>.allocate(
             capacity: 1
         )
 
         state.initialize(
             to: State(
-                base: base,
-                totalBytes: totalBytes,
-                baseAlignment: alignment,
-                offset: 0
+                first: Chunk(
+                    byteCount: initialBytes,
+                    alignment: alignment
+                ),
+                alignment: alignment
             )
         )
 
@@ -50,7 +90,10 @@ public struct BumpAllocator: ~Copyable {
     }
 
     deinit {
-        state.pointee.base.deallocate()
+        for chunk in state.pointee.full {
+            chunk.base.deallocate()
+        }
+        state.pointee.current.base.deallocate()
         state.deinitialize(count: 1)
         state.deallocate()
     }
@@ -64,12 +107,33 @@ public struct BumpAllocator: ~Copyable {
         }
     }
 
+    /// Bytes handed out since creation or the last `reset`, alignment included.
     public var usedBytes: Int {
-        state.pointee.offset
+        state.pointee.usedInFull + state.pointee.usedInCurrent
     }
 
-    public var remainingBytes: Int {
-        state.pointee.totalBytes - state.pointee.offset
+    /// Bytes held from the system, over all chunks.
+    public var reservedBytes: Int {
+        state.pointee.full.reduce(state.pointee.current.byteCount) {
+            $0 + $1.byteCount
+        }
+    }
+
+    /// Makes all storage available again and keeps the largest chunk, so an
+    /// arena reused for similar work soon stops asking the system for memory.
+    ///
+    /// Every pointer from before the reset is invalid afterwards. Values are not
+    /// deinitialized: clear those that hold references first. A handle or a
+    /// `BorrowedBuffer` cannot stay in use across the call.
+    public mutating func reset() {
+        for chunk in state.pointee.full {
+            chunk.base.deallocate()
+        }
+
+        // Each chunk is at least as large as the one before it.
+        state.pointee.full.removeAll(keepingCapacity: true)
+        state.pointee.cursor = state.pointee.current.base
+        state.pointee.usedInFull = 0
     }
 
     /// Explicitly consumes this allocation domain.
@@ -96,60 +160,40 @@ public extension BumpAllocator {
             capacity: Int
         ) -> UnsafeMutablePointer<T> {
             precondition(
-                capacity > 0,
-                "BumpAllocator requires capacity greater than zero"
+                capacity >= 0,
+                "capacity must be non-negative"
             )
 
-            let typeAlignment = MemoryLayout<T>.alignment
-            precondition(
-                typeAlignment <= state.pointee.baseAlignment,
-                "requested type alignment exceeds bump allocator base alignment"
-            )
-
-            let (bytesNeeded, byteOverflow) = capacity.multipliedReportingOverflow(
+            let (byteCount, overflow) = capacity.multipliedReportingOverflow(
                 by: MemoryLayout<T>.stride
             )
             precondition(
-                !byteOverflow,
+                !overflow,
                 "requested allocation size overflowed Int"
             )
 
-            let mask = typeAlignment - 1
-            let (offsetWithMask, alignmentOverflow) = state.pointee.offset.addingReportingOverflow(mask)
-            precondition(
-                !alignmentOverflow,
-                "requested aligned offset overflowed Int"
-            )
+            let mask = MemoryLayout<T>.alignment - 1
+            let cursor = state.pointee.cursor
+            let padding = Int(
+                bitPattern: 0 &- UInt(bitPattern: cursor)
+            ) & mask
+            let available = state.pointee.end - cursor
+            let raw: UnsafeMutableRawPointer
 
-            let alignedOffset = offsetWithMask & ~mask
-            let (endOffset, endOverflow) = alignedOffset.addingReportingOverflow(bytesNeeded)
+            if padding <= available, byteCount <= available - padding {
+                raw = cursor + padding
+                state.pointee.cursor = raw + byteCount
+            } else {
+                raw = grow(
+                    byteCount: byteCount,
+                    alignment: mask + 1
+                )
+            }
 
-            precondition(
-                !endOverflow && endOffset <= state.pointee.totalBytes,
-                "BumpAllocator out of memory: requested \(bytesNeeded) bytes, \(remainingBytes(from: alignedOffset)) bytes remain"
-            )
-
-            let raw = state.pointee.base.advanced(
-                by: alignedOffset
-            )
-            let pointer = raw.bindMemory(
+            return raw.bindMemory(
                 to: T.self,
                 capacity: capacity
             )
-
-            state.pointee.offset = endOffset
-            return pointer
-        }
-
-        public func deconstruct<T>(
-            _ pointer: UnsafeMutablePointer<T>,
-            count: Int
-        ) {
-            precondition(
-                count >= 0,
-                "count must be non-negative"
-            )
-            pointer.deinitialize(count: count)
         }
 
         /// Monotonic allocations are not individually released.
@@ -157,21 +201,26 @@ public extension BumpAllocator {
             _ pointer: UnsafeMutablePointer<T>
         ) {}
 
-        public func clear<T>(
-            _ pointer: UnsafeMutablePointer<T>,
-            count: Int
-        ) {
-            deconstruct(
-                pointer,
-                count: count
-            )
-            deallocate(pointer)
-        }
+        /// Adds a chunk and takes `byteCount` bytes from its start.
+        @inline(never)
+        private func grow(
+            byteCount: Int,
+            alignment: Int
+        ) -> UnsafeMutableRawPointer {
+            let (doubled, overflow) = state.pointee.current.byteCount
+                .multipliedReportingOverflow(by: 2)
 
-        private func remainingBytes(
-            from offset: Int
-        ) -> Int {
-            state.pointee.totalBytes - offset
+            let chunk = Chunk(
+                byteCount: max(byteCount, overflow ? state.pointee.current.byteCount : doubled),
+                alignment: max(alignment, state.pointee.alignment)
+            )
+
+            state.pointee.full.append(state.pointee.current)
+            state.pointee.usedInFull += state.pointee.usedInCurrent
+            state.pointee.current = chunk
+            state.pointee.cursor = chunk.base + byteCount
+            state.pointee.end = chunk.base + chunk.byteCount
+            return chunk.base
         }
     }
 }

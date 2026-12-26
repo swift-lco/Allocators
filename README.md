@@ -16,7 +16,7 @@ The main principles are:
 
 1. **Capability is not ownership.** An `Allocator` is permission to allocate and release storage. It does not necessarily own the resource backing that storage.
 2. **Allocation domains are explicit.** A bump arena, debug tracker, heap allocator, or future specialized allocator can have different ownership and lifetime semantics while exposing the same allocation capability.
-3. **Borrow by default.** Library APIs should normally accept `allocator: borrowing A` rather than consume or retain allocation policy.
+3. **Take the capability as a plain parameter.** Library APIs accept `allocator: A`. Allocators are copyable, and a `borrowing` parameter could not be used inside closures such as `withUnsafeBufferPointer`.
 4. **Do not erase lifetime information accidentally.** When storage depends on a scoped allocation domain, the safe result should carry that lifetime dependency.
 5. **Unsafe control remains available.** Raw pointer/count handles are useful. They are exposed deliberately and named as unsafe rather than pretending they are lifetime-safe.
 6. **Avoid unnecessary dynamic dispatch on hot paths.** Generic allocator parameters are preferred over existential allocator boxes unless runtime allocator selection is actually required.
@@ -30,13 +30,15 @@ The common allocation capability is intentionally able to describe both ordinary
 
 ```swift
 func parse<A: Allocator & ~Escapable>(
-    allocator: borrowing A
+    allocator: A
 ) {
     // allocate through A
 }
 ```
 
 A library function should generally neither know nor care whether `A` is backed by the system heap, a debug tracker, or a bump domain.
+
+A new allocator must state both `allocate` and `deallocate`: there is no default, because storage has to return to the allocator it came from. `deconstruct` and `clear` have defaults built on those two.
 
 ### `GenericAllocator`
 
@@ -83,7 +85,7 @@ allocator    is the capability passed through the program
 
 ```swift
 let arena = BumpAllocator(
-    totalBytes: 1024 * 1024
+    initialBytes: 1024 * 1024
 )
 
 process(
@@ -93,7 +95,27 @@ process(
 
 `arena.allocator` is copyable but `~Escapable`. Its lifetime is borrowed from the arena rather than retained through ARC. This allows cheap allocator propagation while preventing the capability itself from escaping the allocation domain.
 
-Individual bump allocations do not reclaim backing bytes. `clear` deinitializes values, while the arena releases its backing region when the owner dies.
+Individual bump allocations do not reclaim backing bytes. `clear` deinitializes values, while the arena releases its storage when the owner dies.
+
+A full arena grows by adding a chunk at least twice the size of the last one. Chunks never move, so earlier pointers stay valid.
+
+`reset()` makes everything available again and keeps the largest chunk, which suits one arena reused per file or request:
+
+```swift
+var arena = BumpAllocator(
+    initialBytes: 64 * 1024
+)
+
+for file in files {
+    process(
+        file,
+        allocator: arena.allocator
+    )
+    arena.reset()
+}
+```
+
+It is `mutating`, so the compiler rejects it while a handle or `BorrowedBuffer` is still in use. It does not deinitialize values: clear those that hold references first.
 
 ## Buffer ownership layers
 
@@ -105,7 +127,7 @@ This is the normal safe API when storage is allocated through a supplied allocat
 
 ```swift
 let arena = BumpAllocator(
-    totalBytes: 4096
+    initialBytes: 4096
 )
 
 let buffer = makeBuffer(
@@ -204,14 +226,20 @@ Use the narrowest level of control that fits the job:
 
 The safe path gets the simplest name. Unsafe behavior is opt-in and visible at the call site.
 
+`BorrowedBuffer` and `OwnedBuffer` offer `span` for reading and `mutableSpan` for writing. Prefer them to `withUnsafeHandle`: they keep the lifetime. Writing needs a `var` buffer. A count of zero is valid everywhere.
+
+## When an allocator pays
+
+Measured in `Benchmarks/` (`sbm bench`): a bump arena is several times faster than the system for many separate small allocations, and about as fast as appending to one array. `Array`, `String` and classes never allocate through an `Allocator`. Use one array of values where that fits, and an arena where separate, stable pointers are needed.
+
 ## Library authoring
 
-Allocation-aware libraries should normally accept a generic borrowed capability:
+Allocation-aware libraries should normally accept a generic capability:
 
 ```swift
 func decode<A: Allocator & ~Escapable>(
     bytes: borrowing Input,
-    allocator: borrowing A
+    allocator: A
 ) -> Result {
     ...
 }
@@ -310,15 +338,9 @@ Ownership fixtures verify both positive and negative compilation behavior, inclu
 
 Compiler diagnostics are not treated as the contract. The important assertion is whether a fixture compiles or fails to compile.
 
-## Current compiler caveat
-
-The repository also keeps a reproducer for a Swift lifetime-checker gap involving consumption of an owner followed by later use of a dependent handle. That reproducer is documented but is not counted as a passing negative contract until the compiler consistently rejects it across module boundaries.
-
-Do not weaken the ownership model merely to accommodate that checker gap.
+Fixtures are compiled to SIL. Lifetime and exclusivity errors only appear there; `-typecheck` accepts code that uses a handle after its arena is consumed or reset.
 
 ## Future direction
-
-Swift's `Span` and `MutableSpan` family is a natural next integration point for safe contiguous views. The package should prefer lifetime-preserving span projections over unrestricted pointer exposure where those APIs fit.
 
 The architecture should continue to preserve the same progressive-disclosure model:
 

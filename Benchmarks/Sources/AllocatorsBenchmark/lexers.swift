@@ -204,7 +204,7 @@ func measureLexers() {
             },
             Measurement("bytes, spans in BumpAllocator") {
                 let arena = BumpAllocator(
-                    totalBytes: (bytes.count + 1) * MemoryLayout<SpanToken>.stride
+                    initialBytes: (bytes.count + 1) * MemoryLayout<SpanToken>.stride
                 )
                 return lexIntoBuffer(bytes, allocator: arena.allocator)
             },

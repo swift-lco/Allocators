@@ -71,6 +71,8 @@ func appendNodes() -> Int {
 }
 
 func measureSmallAllocations() {
+    var reused = BumpAllocator(initialBytes: 4096)
+
     report(
         "\(nodeCount) nodes of 32 bytes (median, fastest, against the first row)",
         [
@@ -81,7 +83,15 @@ func measureSmallAllocations() {
                 allocateNodes(allocator: GenericAllocator())
             },
             Measurement("BumpAllocator, new arena per run") {
-                let arena = BumpAllocator(totalBytes: nodeCount * MemoryLayout<Node>.stride)
+                let arena = BumpAllocator(initialBytes: nodeCount * MemoryLayout<Node>.stride)
+                return allocateNodes(allocator: arena.allocator)
+            },
+            Measurement("BumpAllocator, reset per run") {
+                reused.reset()
+                return allocateNodes(allocator: reused.allocator)
+            },
+            Measurement("BumpAllocator, grown from 4 KB per run") {
+                let arena = BumpAllocator(initialBytes: 4096)
                 return allocateNodes(allocator: arena.allocator)
             },
             Measurement("one [Node], append") {
